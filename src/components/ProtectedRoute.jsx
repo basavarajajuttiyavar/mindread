@@ -9,5 +9,9 @@ export default function ProtectedRoute({ children }) {
     return <Navigate to="/login" state={{ from: location }} replace />
   }
 
+  if (user.service === 'career_fit') {
+    return <Navigate to="/career/login" state={{ from: location }} replace />
+  }
+
   return children
 }
