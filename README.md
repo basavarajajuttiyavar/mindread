@@ -327,7 +327,7 @@ Log in with your admin credentials and go to `/admin`.
 - View, edit, add, or delete questions per category
 - Mark questions as **Safety Questions** (high-risk answers trigger urgent flag)
 - Mark questions as **Reversed** (scoring: higher answer = lower risk)
-- **Reset to Defaults** restores the original question set for a category
+- **Reset to Original Questions** restores the original question set for a category (both career PDFs included)
 
 ---
 

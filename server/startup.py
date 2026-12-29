@@ -62,6 +62,8 @@ with db() as cur:
         ALTER TABLE users ADD COLUMN IF NOT EXISTS grade VARCHAR(10);
         ALTER TABLE submissions ADD COLUMN IF NOT EXISTS payment_confirmed BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE submissions ADD COLUMN IF NOT EXISTS score_check TEXT;
+        ALTER TABLE questions ADD COLUMN IF NOT EXISTS part_kn TEXT;
+        ALTER TABLE questions ADD COLUMN IF NOT EXISTS text_kn TEXT;
 
         CREATE TABLE IF NOT EXISTS institutions (
             id         SERIAL PRIMARY KEY,
@@ -127,6 +129,37 @@ with db() as cur:
     )
 
 print('Tables ready.')
+
+# Load the default question sets into the DB so admins can edit/delete them
+# from the Questions tab. Only categories with no questions yet are filled —
+# admin edits are never overwritten. Existing rows that still match a default
+# question's English text get its Kannada translation filled in.
+import json as _json
+_defaults_path = Path(__file__).parent / 'defaultQuestions.json'
+if _defaults_path.exists():
+    _defaults = _json.loads(_defaults_path.read_text(encoding='utf-8'))
+    with db() as cur:
+        for _cat, _qs in _defaults.items():
+            cur.execute('SELECT COUNT(*) FROM questions WHERE category_id = %s', (_cat,))
+            if cur.fetchone()[0] == 0:
+                for _i, _q in enumerate(_qs, start=1):
+                    cur.execute(
+                        'INSERT INTO questions (category_id, sort_order, part, text, indicator, '
+                        'reversed, safety_question, part_kn, text_kn) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                        (_cat, _i, _q['part'], _q['text'], _q['indicator'], _q['reversed'],
+                         _q['safetyQuestion'], _q.get('partKn'), _q.get('textKn'))
+                    )
+                print(f'Loaded {len(_qs)} default questions for {_cat}.')
+            else:
+                for _q in _qs:
+                    if _q.get('textKn'):
+                        cur.execute(
+                            'UPDATE questions SET text_kn = %s, part_kn = COALESCE(part_kn, %s) '
+                            'WHERE category_id = %s AND text = %s AND text_kn IS NULL',
+                            (_q['textKn'], _q.get('partKn'), _cat, _q['text'])
+                        )
+else:
+    print('defaultQuestions.json missing — run: node server/export_defaults.js')
 
 # Create admin account if it doesn't exist yet
 import os as _os

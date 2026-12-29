@@ -47,7 +47,7 @@ npm run dev
 Open **http://localhost:5173** in your browser.
 
 ### 5. Seed default questions
-Log in as admin → **Questions** tab → pick a category → **Reset to Defaults**.
+Questions load automatically on first start (from `server/defaultQuestions.json`). To undo edits: admin → **Questions** tab → pick a category → **Reset to Original Questions**.
 
 ---
 
@@ -121,7 +121,7 @@ Log into the live admin dashboard → **Questions** tab → seed each category.
 
 ### Step 6 — Admin manages questions (bonus)
 - Admin → **Questions** tab → pick a category
-- Show: edit a question inline, add one, delete one, Reset to Defaults
+- Show: edit a question inline (incl. Kannada), add one, delete one, Reset to Original Questions
 
 ---
 

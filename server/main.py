@@ -502,6 +502,8 @@ class QuestionBody(BaseModel):
     indicator: str
     reversed: bool = False
     safety_question: bool = False
+    part_kn: Optional[str] = None
+    text_kn: Optional[str] = None
 
 class QuestionUpdate(BaseModel):
     part: Optional[str] = None
@@ -511,6 +513,8 @@ class QuestionUpdate(BaseModel):
     safety_question: Optional[bool] = None
     sort_order: Optional[int] = None
     active: Optional[bool] = None
+    part_kn: Optional[str] = None
+    text_kn: Optional[str] = None
 
 class SeedBody(BaseModel):
     category: Optional[str] = None
@@ -1142,8 +1146,8 @@ def get_questions(category: str, request: Request):
     get_current_user(request)
     with db() as cur:
         cur.execute(
-            'SELECT id, category_id, sort_order, part, text, indicator, reversed, safety_question '
-            'FROM questions WHERE category_id = %s AND active = TRUE ORDER BY sort_order ASC',
+            'SELECT id, category_id, sort_order, part, text, indicator, reversed, safety_question, '
+            'part_kn, text_kn FROM questions WHERE category_id = %s AND active = TRUE ORDER BY sort_order ASC',
             (category,)
         )
         rows = _rows(cur)
@@ -1171,9 +1175,10 @@ def admin_create_question(body: QuestionBody, request: Request):
         cur.execute('SELECT COALESCE(MAX(sort_order), 0) FROM questions WHERE category_id = %s', (body.category_id,))
         sort_order = cur.fetchone()[0] + 1
         cur.execute(
-            'INSERT INTO questions (category_id, sort_order, part, text, indicator, reversed, safety_question) '
-            'VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *',
-            (body.category_id, sort_order, body.part, body.text, body.indicator, body.reversed, body.safety_question)
+            'INSERT INTO questions (category_id, sort_order, part, text, indicator, reversed, safety_question, '
+            'part_kn, text_kn) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *',
+            (body.category_id, sort_order, body.part, body.text, body.indicator, body.reversed, body.safety_question,
+             body.part_kn or None, body.text_kn or None)
         )
         row = dict(zip([d[0] for d in cur.description], cur.fetchone()))
     return {'ok': True, 'question': row}
@@ -1188,10 +1193,11 @@ def admin_update_question(qid: int, body: QuestionUpdate, request: Request):
             'part = COALESCE(%s, part), text = COALESCE(%s, text), '
             'indicator = COALESCE(%s, indicator), reversed = COALESCE(%s, reversed), '
             'safety_question = COALESCE(%s, safety_question), '
-            'sort_order = COALESCE(%s, sort_order), active = COALESCE(%s, active) '
+            'sort_order = COALESCE(%s, sort_order), active = COALESCE(%s, active), '
+            'part_kn = COALESCE(%s, part_kn), text_kn = COALESCE(%s, text_kn) '
             'WHERE id = %s RETURNING *',
             (body.part, body.text, body.indicator, body.reversed, body.safety_question,
-             body.sort_order, body.active, qid)
+             body.sort_order, body.active, body.part_kn, body.text_kn, qid)
         )
         row = cur.fetchone()
         if not row:
@@ -1215,7 +1221,7 @@ def admin_seed_questions(body: SeedBody, request: Request):
     if not defaults_path.exists():
         raise HTTPException(500, 'defaultQuestions.json not found. Run: node server/export_defaults.js')
 
-    with open(defaults_path) as f:
+    with open(defaults_path, encoding='utf-8') as f:
         default_questions = json.load(f)
 
     categories = [body.category] if body.category else list(default_questions.keys())
@@ -1228,10 +1234,11 @@ def admin_seed_questions(body: SeedBody, request: Request):
             cur.execute('DELETE FROM questions WHERE category_id = %s', (cat,))
             for i, q in enumerate(qs, start=1):
                 cur.execute(
-                    'INSERT INTO questions (category_id, sort_order, part, text, indicator, reversed, safety_question) '
-                    'VALUES (%s,%s,%s,%s,%s,%s,%s)',
+                    'INSERT INTO questions (category_id, sort_order, part, text, indicator, reversed, safety_question, '
+                    'part_kn, text_kn) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)',
                     (cat, i, q['part'], q['text'], q['indicator'],
-                     q.get('reversed', False), q.get('safetyQuestion', False))
+                     q.get('reversed', False), q.get('safetyQuestion', False),
+                     q.get('partKn'), q.get('textKn'))
                 )
 
     return {'ok': True}

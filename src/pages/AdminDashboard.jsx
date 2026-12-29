@@ -19,7 +19,10 @@ function fmt(dateStr) {
   })
 }
 
-const EMPTY_Q = { part: '', text: '', indicator: '', reversed: false, safety_question: false }
+const EMPTY_Q = { part: '', text: '', indicator: '', reversed: false, safety_question: false, text_kn: '', part_kn: '' }
+
+const CAREER_CATEGORIES = ['counselling-10th', 'counselling-12th']
+const NEW_SECTION = '__new__'
 
 const glass   = glassCard
 const glassInput = {
@@ -71,6 +74,125 @@ function GlassSelect({ children, className = '', style = {}, ...props }) {
     >
       {children}
     </select>
+  )
+}
+
+function FieldLabel({ title, hint }) {
+  return (
+    <div className="mb-1">
+      <p className="text-xs font-semibold text-white/70">{title}</p>
+      {hint && <p className="text-xs text-white/35 leading-snug">{hint}</p>}
+    </div>
+  )
+}
+
+// Add / edit form for one question, worded for non-technical admins.
+// `sections` = the section headings already used in this category. Career
+// (10th/12th) results are scored by section, so there the admin may only pick
+// an existing one; other categories can also start a new section.
+function QuestionForm({ form, setForm, isCareer, sections, onSave, onCancel, saving, saveLabel, error, authHeader }) {
+  const [customSection, setCustomSection] = useState(form.part !== '' && !sections.includes(form.part))
+  const [translating, setTranslating]     = useState(false)
+  const [translateErr, setTranslateErr]   = useState('')
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }))
+
+  async function translate() {
+    if (!form.text.trim()) return
+    setTranslating(true); setTranslateErr('')
+    try {
+      const res  = await fetch('/api/translate', {
+        method: 'POST',
+        headers: { ...authHeader(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ texts: [form.text] }),
+      })
+      const data = await res.json()
+      if (data.ok) setForm((f) => ({ ...f, text_kn: data.translations[0] }))
+      else setTranslateErr(data.error || 'Translation failed. Please type it in yourself.')
+    } catch {
+      setTranslateErr('Translation failed. Please type it in yourself.')
+    } finally {
+      setTranslating(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <FieldLabel title="Section"
+          hint={isCareer ? 'The career area this question belongs to. Results are worked out per section, so pick one of the existing sections.' : 'The heading this question appears under.'} />
+        <GlassSelect
+          value={customSection ? NEW_SECTION : form.part}
+          onChange={(e) => {
+            if (e.target.value === NEW_SECTION) { setCustomSection(true); setForm((f) => ({ ...f, part: '', part_kn: '' })) }
+            else { setCustomSection(false); setForm((f) => ({ ...f, part: e.target.value, part_kn: '' })) }
+          }}>
+          <option value="" disabled>Choose a section…</option>
+          {sections.map((s) => <option key={s} value={s}>{s}</option>)}
+          {!isCareer && <option value={NEW_SECTION}>+ New section…</option>}
+        </GlassSelect>
+        {customSection && !isCareer && (
+          <GlassInput className="mt-2" placeholder="New section name, e.g. Part 5: Sleep and Energy"
+            value={form.part} onChange={set('part')} />
+        )}
+      </div>
+
+      <div>
+        <FieldLabel title="Question (English)" hint="Exactly what the user will read. Users answer: Rarely or Never / Sometimes / Often / Almost Always." />
+        <GlassTextarea rows={2} value={form.text} onChange={set('text')} style={{ resize: 'none' }} />
+      </div>
+
+      <div>
+        <div className="flex items-end justify-between gap-3">
+          <FieldLabel title="Question (Kannada)" hint="Shown when the user switches to Kannada. Leave empty to show English." />
+          <button type="button" onClick={translate} disabled={translating || !form.text.trim()}
+            className="shrink-0 mb-1 text-xs px-3 py-1.5 rounded-lg transition-colors disabled:opacity-40"
+            style={{ background: 'rgba(96,165,250,0.15)', color: '#93c5fd' }}>
+            {translating ? 'Translating…' : 'Translate from English'}
+          </button>
+        </div>
+        <GlassTextarea rows={2} value={form.text_kn || ''} onChange={set('text_kn')} style={{ resize: 'none' }} />
+        {translateErr && <p className="text-xs text-red-400 mt-1">{translateErr}</p>}
+      </div>
+
+      <div>
+        <FieldLabel title="Note for the counsellor" hint="What this question helps you understand. Only admins see this, not users." />
+        <GlassTextarea rows={2} value={form.indicator} onChange={set('indicator')} style={{ resize: 'none' }} />
+      </div>
+
+      {!isCareer && (
+        <div className="space-y-2 text-sm text-white/70">
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" checked={form.reversed} onChange={set('reversed')} className="w-4 h-4 mt-0.5 accent-green-500" />
+            <span>
+              <span className="font-medium">Positive question</span>
+              <span className="block text-xs text-white/35">Tick this when &quot;Almost Always&quot; is the good answer, e.g. &quot;How often do you feel hopeful?&quot;</span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" checked={form.safety_question} onChange={set('safety_question')} className="w-4 h-4 mt-0.5 accent-red-500" />
+            <span>
+              <span className="font-medium">Urgent alert</span>
+              <span className="block text-xs text-white/35">If the user answers &quot;Often&quot; or &quot;Almost Always&quot;, their result is flagged for urgent attention (e.g. questions about self-harm).</span>
+            </span>
+          </label>
+        </div>
+      )}
+
+      {error && <p className="text-sm text-red-400">{error}</p>}
+
+      <div className="flex gap-2">
+        <button onClick={onSave} disabled={saving}
+          className="flex-1 py-2.5 rounded-xl font-bold text-sm text-white transition-all hover:brightness-110 disabled:opacity-50"
+          style={{ background: 'linear-gradient(135deg,#22c55e,#0d9488)' }}>
+          {saving ? 'Saving…' : saveLabel}
+        </button>
+        <button onClick={onCancel}
+          className="flex-1 py-2.5 rounded-xl font-semibold text-sm transition-all"
+          style={{ background: 'rgba(255,255,255,0.07)', color: 'rgba(255,255,255,0.6)', border: '1.5px solid rgba(255,255,255,0.12)' }}>
+          Cancel
+        </button>
+      </div>
+    </div>
   )
 }
 
@@ -129,6 +251,7 @@ export default function AdminDashboard() {
   const [addForm, setAddForm]         = useState({ ...EMPTY_Q })
   const [showAdd, setShowAdd]         = useState(false)
   const [qBusy, setQBusy]             = useState({})
+  const [qError, setQError]           = useState('')
   const [recomputing, setRecomputing] = useState(false)
 
   const headers = { ...authHeader(), 'Content-Type': 'application/json' }
@@ -385,7 +508,7 @@ export default function AdminDashboard() {
   }, [tab, qCategory])
 
   function seedCategory() {
-    setPendingConfirm({ message: `Reset all "${categoryLabel(qCategory)}" questions to defaults? This cannot be undone.`, action: async () => {
+    setPendingConfirm({ message: `Replace all "${categoryLabel(qCategory)}" questions with the original set? Any edits, additions and deletions you made here will be lost.`, action: async () => {
       setQBusy((b) => ({ ...b, seed: true }))
       await fetch('/api/admin/questions/seed', { method: 'POST', headers, body: JSON.stringify({ category: qCategory }) })
       setQBusy((b) => ({ ...b, seed: false }))
@@ -393,34 +516,57 @@ export default function AdminDashboard() {
     }})
   }
 
-  async function saveEdit(id) {
-    setQBusy((b) => ({ ...b, [`save-${id}`]: true }))
-    await fetch(`/api/admin/questions/${id}`, { method: 'PUT', headers, body: JSON.stringify(editForm) })
-    setQBusy((b) => ({ ...b, [`save-${id}`]: false }))
-    setEditingId(null)
-    loadQuestions(qCategory)
+  // Section headings already used in this category, in question order.
+  const qSections = [...new Set(questions.map((q) => q.part))]
+
+  // Checks the form, and copies the section's Kannada heading from another
+  // question in the same section so it stays translated.
+  function prepareQuestion(form) {
+    if (!form.part.trim())      return { error: 'Please choose a section.' }
+    if (!form.text.trim())      return { error: 'Please type the question.' }
+    if (!form.indicator.trim()) return { error: 'Please add a short note for the counsellor.' }
+    const partKn = form.part_kn || questions.find((q) => q.part === form.part && q.part_kn)?.part_kn || ''
+    return { body: { ...form, part: form.part.trim(), text: form.text.trim(), indicator: form.indicator.trim(), part_kn: partKn } }
   }
 
-  function deleteQuestion(id) {
-    setPendingConfirm({ message: 'Delete this question?', action: async () => {
-      setQBusy((b) => ({ ...b, [`del-${id}`]: true }))
-      await fetch(`/api/admin/questions/${id}`, { method: 'DELETE', headers })
-      setQBusy((b) => ({ ...b, [`del-${id}`]: false }))
+  async function saveEdit(id) {
+    const { error, body } = prepareQuestion(editForm)
+    if (error) { setQError(error); return }
+    setQBusy((b) => ({ ...b, [`save-${id}`]: true }))
+    try {
+      const res = await fetch(`/api/admin/questions/${id}`, { method: 'PUT', headers, body: JSON.stringify(body) })
+      if (!res.ok) { setQError('Could not save the question. Please try again.'); return }
+      setEditingId(null); setQError('')
+      loadQuestions(qCategory)
+    } finally {
+      setQBusy((b) => ({ ...b, [`save-${id}`]: false }))
+    }
+  }
+
+  function deleteQuestion(q) {
+    setPendingConfirm({ message: `Delete this question? Users will no longer see it.\n\n"${q.text}"`, action: async () => {
+      setQBusy((b) => ({ ...b, [`del-${q.id}`]: true }))
+      await fetch(`/api/admin/questions/${q.id}`, { method: 'DELETE', headers })
+      setQBusy((b) => ({ ...b, [`del-${q.id}`]: false }))
       loadQuestions(qCategory)
     }})
   }
 
   async function addQuestion() {
-    if (!addForm.part || !addForm.text || !addForm.indicator) return
+    const { error, body } = prepareQuestion(addForm)
+    if (error) { setQError(error); return }
     setQBusy((b) => ({ ...b, add: true }))
-    await fetch('/api/admin/questions', {
-      method: 'POST', headers,
-      body: JSON.stringify({ ...addForm, category_id: qCategory }),
-    })
-    setQBusy((b) => ({ ...b, add: false }))
-    setAddForm({ ...EMPTY_Q })
-    setShowAdd(false)
-    loadQuestions(qCategory)
+    try {
+      const res = await fetch('/api/admin/questions', {
+        method: 'POST', headers,
+        body: JSON.stringify({ ...body, category_id: qCategory }),
+      })
+      if (!res.ok) { setQError('Could not add the question. Please try again.'); return }
+      setAddForm({ ...EMPTY_Q }); setShowAdd(false); setQError('')
+      loadQuestions(qCategory)
+    } finally {
+      setQBusy((b) => ({ ...b, add: false }))
+    }
   }
 
   // ── Recompute career-fit results (one-time fix for old Healthy/Distress labels) ─
@@ -815,7 +961,7 @@ export default function AdminDashboard() {
       {pendingConfirm && (
         <div className="fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
           <div className="rounded-2xl px-6 py-4 flex items-center gap-4 shadow-2xl max-w-lg w-full" style={glass}>
-            <p className="flex-1 text-white/80 text-sm">{pendingConfirm.message}</p>
+            <p className="flex-1 text-white/80 text-sm whitespace-pre-line">{pendingConfirm.message}</p>
             <button onClick={() => { pendingConfirm.action(); setPendingConfirm(null) }}
                     className="px-4 py-1.5 rounded-xl text-sm font-semibold text-white shrink-0"
                     style={{ background: 'linear-gradient(135deg,#ef4444,#dc2626)' }}>
@@ -1180,48 +1326,46 @@ export default function AdminDashboard() {
         )}
 
         {/* ── Questions Tab ──────────────────────────────────────────────────── */}
-        {tab === 'questions' && (
+        {tab === 'questions' && (() => {
+          const isCareer = CAREER_CATEGORIES.includes(qCategory)
+          const formProps = { isCareer, sections: qSections, error: qError, authHeader }
+          return (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-3">
               <GlassSelect value={qCategory}
-                onChange={(e) => { setQCategory(e.target.value); setEditingId(null); setShowAdd(false) }}
-                style={{ width: '14rem' }}>
-                {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                onChange={(e) => { setQCategory(e.target.value); setEditingId(null); setShowAdd(false); setQError('') }}
+                style={{ width: '16rem' }}>
+                <optgroup label="General counselling">
+                  {CATEGORIES.filter((c) => !CAREER_CATEGORIES.includes(c.id)).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                </optgroup>
+                <optgroup label="Career counselling (10th / 12th)">
+                  {CATEGORIES.filter((c) => CAREER_CATEGORIES.includes(c.id)).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                </optgroup>
               </GlassSelect>
               <button onClick={seedCategory} disabled={qBusy.seed}
                 className="px-4 py-2 rounded-xl text-sm font-medium transition-all disabled:opacity-50"
                 style={{ background: 'rgba(251,191,36,0.15)', color: '#fbbf24', border: '1px solid rgba(251,191,36,0.3)' }}>
-                {qBusy.seed ? 'Loading…' : 'Reset to Defaults'}
+                {qBusy.seed ? 'Loading…' : 'Reset to Original Questions'}
               </button>
-              <button onClick={() => { setShowAdd((v) => !v); setEditingId(null) }}
+              <button onClick={() => { setShowAdd((v) => !v); setEditingId(null); setAddForm({ ...EMPTY_Q }); setQError('') }}
                 className="ml-auto px-4 py-2 rounded-xl text-sm font-medium text-white transition-all hover:brightness-110"
                 style={{ background: 'linear-gradient(135deg,#22c55e,#0d9488)' }}>
                 {showAdd ? 'Cancel' : '+ Add Question'}
               </button>
             </div>
 
+            {!qLoading && questions.length > 0 && (
+              <p className="text-sm text-white/50">
+                These are the <span className="text-white/80 font-semibold">{questions.length} questions</span> users see right now for <span className="text-white/80 font-semibold">{categoryLabel(qCategory)}</span>. Changes apply to the next person who starts the assessment.
+              </p>
+            )}
+
             {showAdd && (
-              <div className="rounded-2xl p-5 space-y-3"
-                style={{ ...glass, borderColor: 'rgba(74,222,128,0.35)' }}>
-                <p className="text-sm font-semibold text-green-400">New Question</p>
-                <GlassInput placeholder="Part / Section (e.g. Part 1: Mood and Emotions)" value={addForm.part} onChange={(e) => setAddForm((f) => ({ ...f, part: e.target.value }))} />
-                <GlassTextarea rows={2} placeholder="Question text" value={addForm.text} onChange={(e) => setAddForm((f) => ({ ...f, text: e.target.value }))} style={{ resize: 'none' }} />
-                <GlassTextarea rows={2} placeholder="Indicator / explanation" value={addForm.indicator} onChange={(e) => setAddForm((f) => ({ ...f, indicator: e.target.value }))} style={{ resize: 'none' }} />
-                <div className="flex items-center gap-6 text-sm text-white/60">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={addForm.reversed} onChange={(e) => setAddForm((f) => ({ ...f, reversed: e.target.checked }))} className="w-4 h-4 accent-green-500" />
-                    Reversed scoring
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={addForm.safety_question} onChange={(e) => setAddForm((f) => ({ ...f, safety_question: e.target.checked }))} className="w-4 h-4 accent-red-500" />
-                    Safety question
-                  </label>
-                </div>
-                <button onClick={addQuestion} disabled={qBusy.add}
-                  className="w-full py-2.5 rounded-xl font-bold text-sm text-white transition-all hover:brightness-110 disabled:opacity-50"
-                  style={{ background: 'linear-gradient(135deg,#22c55e,#0d9488)' }}>
-                  {qBusy.add ? 'Adding…' : 'Add Question'}
-                </button>
+              <div className="rounded-2xl p-5 space-y-3" style={{ ...glass, borderColor: 'rgba(74,222,128,0.35)' }}>
+                <p className="text-sm font-semibold text-green-400">New question (added at the end)</p>
+                <QuestionForm {...formProps} form={addForm} setForm={setAddForm}
+                  onSave={addQuestion} onCancel={() => { setShowAdd(false); setQError('') }}
+                  saving={qBusy.add} saveLabel="Add Question" />
               </div>
             )}
 
@@ -1232,64 +1376,42 @@ export default function AdminDashboard() {
               </div>
             ) : questions.length === 0 ? (
               <div className="rounded-2xl p-10 text-center" style={glass}>
-                <p className="text-white/50">No questions found. Use "Reset to Defaults" to load the default set.</p>
+                <p className="text-white/50">No questions here yet. Click &quot;Reset to Original Questions&quot; to load the original set.</p>
               </div>
             ) : (
               <div className="space-y-2">
-                {questions.map((q) => (
-                  <div key={q.id} className="rounded-2xl p-4" style={glass}>
+                {questions.map((q, idx) => (
+                  <div key={q.id} className="rounded-2xl p-4" style={{ ...glass, ...(editingId === q.id ? { borderColor: 'rgba(74,222,128,0.35)' } : {}) }}>
                     {editingId === q.id ? (
-                      <div className="space-y-3">
-                        <GlassInput placeholder="Part / Section" value={editForm.part} onChange={(e) => setEditForm((f) => ({ ...f, part: e.target.value }))} />
-                        <GlassTextarea rows={2} placeholder="Question text" value={editForm.text} onChange={(e) => setEditForm((f) => ({ ...f, text: e.target.value }))} style={{ resize: 'none' }} />
-                        <GlassTextarea rows={2} placeholder="Indicator" value={editForm.indicator} onChange={(e) => setEditForm((f) => ({ ...f, indicator: e.target.value }))} style={{ resize: 'none' }} />
-                        <div className="flex items-center gap-6 text-sm text-white/60">
-                          <label className="flex items-center gap-2 cursor-pointer">
-                            <input type="checkbox" checked={editForm.reversed} onChange={(e) => setEditForm((f) => ({ ...f, reversed: e.target.checked }))} className="w-4 h-4 accent-green-500" />
-                            Reversed scoring
-                          </label>
-                          <label className="flex items-center gap-2 cursor-pointer">
-                            <input type="checkbox" checked={editForm.safety_question} onChange={(e) => setEditForm((f) => ({ ...f, safety_question: e.target.checked }))} className="w-4 h-4 accent-red-500" />
-                            Safety question
-                          </label>
-                        </div>
-                        <div className="flex gap-2">
-                          <button onClick={() => saveEdit(q.id)} disabled={qBusy[`save-${q.id}`]}
-                            className="flex-1 py-2.5 rounded-xl font-bold text-sm text-white transition-all hover:brightness-110 disabled:opacity-50"
-                            style={{ background: 'linear-gradient(135deg,#22c55e,#0d9488)' }}>
-                            {qBusy[`save-${q.id}`] ? 'Saving…' : 'Save'}
-                          </button>
-                          <button onClick={() => setEditingId(null)}
-                            className="flex-1 py-2.5 rounded-xl font-semibold text-sm transition-all"
-                            style={{ background: 'rgba(255,255,255,0.07)', color: 'rgba(255,255,255,0.6)', border: '1.5px solid rgba(255,255,255,0.12)' }}>
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
+                      <QuestionForm {...formProps} form={editForm} setForm={setEditForm}
+                        onSave={() => saveEdit(q.id)} onCancel={() => { setEditingId(null); setQError('') }}
+                        saving={qBusy[`save-${q.id}`]} saveLabel="Save Changes" />
                     ) : (
                       <div className="flex items-start gap-3">
                         <span className="shrink-0 w-7 h-7 rounded-lg text-xs font-bold flex items-center justify-center mt-0.5"
                           style={{ background: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.5)' }}>
-                          {q.sort_order}
+                          {idx + 1}
                         </span>
                         <div className="flex-1 min-w-0">
                           <p className="text-xs text-white/35 mb-0.5">{q.part}</p>
                           <p className="text-sm text-white/85 font-medium leading-snug">{q.text}</p>
-                          <p className="text-xs text-white/35 mt-1 leading-snug">{q.indicator}</p>
+                          {q.text_kn && <p className="text-sm text-white/55 leading-snug mt-0.5">{q.text_kn}</p>}
+                          <p className="text-xs text-white/35 mt-1 leading-snug">Counsellor note: {q.indicator}</p>
                           <div className="flex gap-2 mt-1.5 flex-wrap">
-                            {q.reversed        && <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: 'rgba(96,165,250,0.15)', color: '#93c5fd' }}>Reversed</span>}
-                            {q.safety_question && <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full" style={{ background: 'rgba(248,113,113,0.15)', color: '#f87171' }}><Icon name="alert-triangle" className="w-3 h-3" /> Safety</span>}
-                            {!q.active         && <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.4)' }}>Inactive</span>}
+                            {!isCareer && q.reversed        && <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: 'rgba(96,165,250,0.15)', color: '#93c5fd' }}>Positive question</span>}
+                            {!isCareer && q.safety_question && <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full" style={{ background: 'rgba(248,113,113,0.15)', color: '#f87171' }}><Icon name="alert-triangle" className="w-3 h-3" /> Urgent alert</span>}
+                            {!q.text_kn && <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: 'rgba(251,191,36,0.12)', color: '#fbbf24' }}>No Kannada yet</span>}
+                            {!q.active  && <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.4)' }}>Hidden</span>}
                           </div>
                         </div>
                         <div className="flex gap-2 shrink-0">
                           <button
-                            onClick={() => { setEditingId(q.id); setEditForm({ part: q.part, text: q.text, indicator: q.indicator, reversed: q.reversed, safety_question: q.safety_question }) }}
+                            onClick={() => { setShowAdd(false); setQError(''); setEditingId(q.id); setEditForm({ part: q.part, text: q.text, indicator: q.indicator, reversed: q.reversed, safety_question: q.safety_question, text_kn: q.text_kn || '', part_kn: q.part_kn || '' }) }}
                             className="text-xs px-3 py-1.5 rounded-lg transition-colors"
-                            style={{ background: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.6)' }}>
+                            style={{ background: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.7)' }}>
                             Edit
                           </button>
-                          <button onClick={() => deleteQuestion(q.id)} disabled={qBusy[`del-${q.id}`]}
+                          <button onClick={() => deleteQuestion(q)} disabled={qBusy[`del-${q.id}`]}
                             className="text-xs px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
                             style={{ background: 'rgba(248,113,113,0.1)', color: '#f87171' }}>
                             {qBusy[`del-${q.id}`] ? '…' : 'Delete'}
@@ -1302,7 +1424,8 @@ export default function AdminDashboard() {
               </div>
             )}
           </div>
-        )}
+          )
+        })()}
         {/* ── Members Tab ───────────────────────────────────────────────────── */}
         {tab === 'members' && (
           <div className="space-y-4">

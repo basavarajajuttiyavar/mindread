@@ -133,6 +133,8 @@ function dbRowToQuestion(row) {
     indicator:      row.indicator,
     reversed:       row.reversed,
     safetyQuestion: row.safety_question,
+    partKn:         row.part_kn || undefined,
+    textKn:         row.text_kn || undefined,
   }
 }
 
@@ -150,10 +152,9 @@ export default function Questionnaire() {
   const [submitting, setSubmitting]           = useState(false)
 
   // Kannada toggle — available on every category's question screen.
-  // Translations live on the question objects themselves (textKn/partKn),
-  // seeded for every default question in src/data/questions.js; if an admin
-  // has replaced a category's questions via the DB, those rows won't have a
-  // textKn and we silently fall back to English for that question.
+  // Translations live on the question objects themselves (textKn/partKn):
+  // the DB's text_kn/part_kn columns, or src/data/questions.js as a fallback.
+  // A question with no Kannada text silently falls back to English.
   const [language, setLanguage] = useState('en')
 
   // Section selection (for institution users)
