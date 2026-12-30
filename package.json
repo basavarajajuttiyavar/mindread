@@ -9,7 +9,6 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.91.0",
     "@fontsource/inter": "^5.2.8",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
