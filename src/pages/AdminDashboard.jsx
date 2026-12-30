@@ -8,8 +8,11 @@ import CircuitBackground from '../components/CircuitBackground'
 import Icon from '../components/Icon'
 import { bgStyle, glassCard } from '../styles/theme'
 
+// Category name with its age bracket, e.g. "Children and Students (10–16 yrs)".
 function categoryLabel(id) {
-  return CATEGORIES.find((c) => c.id === id)?.label ?? id
+  const cat = CATEGORIES.find((c) => c.id === id)
+  if (!cat) return id
+  return cat.ageRange ? `${cat.label} (${cat.ageRange.replace(/\s*–\s*/, '–').replace(' years', ' yrs')})` : cat.label
 }
 
 function fmt(dateStr) {
@@ -1409,10 +1412,10 @@ export default function AdminDashboard() {
                 onChange={(e) => { setQCategory(e.target.value); setEditingId(null); setShowAdd(false); setQError(''); setPdfPreview(null); setPdfMsg({ type: '', text: '' }) }}
                 style={{ width: '16rem' }}>
                 <optgroup label="General counselling">
-                  {CATEGORIES.filter((c) => !CAREER_CATEGORIES.includes(c.id)).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                  {CATEGORIES.filter((c) => !CAREER_CATEGORIES.includes(c.id)).map((c) => <option key={c.id} value={c.id}>{categoryLabel(c.id)}</option>)}
                 </optgroup>
                 <optgroup label="Career counselling (10th / 12th)">
-                  {CATEGORIES.filter((c) => CAREER_CATEGORIES.includes(c.id)).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                  {CATEGORIES.filter((c) => CAREER_CATEGORIES.includes(c.id)).map((c) => <option key={c.id} value={c.id}>{categoryLabel(c.id)}</option>)}
                 </optgroup>
               </GlassSelect>
               <button onClick={seedCategory} disabled={qBusy.seed}
