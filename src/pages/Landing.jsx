@@ -52,10 +52,10 @@ function Counter({ to, suffix = '' }) {
 const CATEGORIES = [
   { icon: 'book-open',       title: 'Children & Students',  age: 'Ages 10–16',  color: '#22c55e', desc: 'Self-reflection and mental clarity for school-going students.' },
   { icon: 'graduation-cap',  title: 'Youngsters & Gen Z',   age: 'Ages 17–25',  color: '#0d9488', desc: 'Future readiness and stress management for college students.' },
-  { icon: 'heart',           title: 'Adult & Couples',      age: 'All Ages',    color: '#f97316', desc: 'Relationship wellness and balanced life for partners.' },
-  { icon: 'briefcase',       title: 'Working Professionals',age: 'All Ages',    color: '#e879f9', desc: 'Managing professional stress and work-life balance.' },
+  { icon: 'heart',           title: 'Adult & Couples',      age: 'Ages 26–55',    color: '#f97316', desc: 'Relationship wellness and balanced life for partners.' },
+  { icon: 'briefcase',       title: 'Working Professionals',age: 'Ages 22–55',    color: '#e879f9', desc: 'Managing professional stress and work-life balance.' },
   { icon: 'star',            title: 'Senior Citizens',       age: '55+ Years',  color: '#a855f7', desc: 'Contentment and healthy mind for older adults.' },
-  { icon: 'users',           title: 'Single Parents',        age: 'All Ages',   color: '#ec4899', desc: 'Support for the unique challenges of solo parenting.' },
+  { icon: 'users',           title: 'Single Parents',        age: 'Ages 21–55',   color: '#ec4899', desc: 'Support for the unique challenges of solo parenting.' },
   { icon: 'book-open',       title: '10th Grade Career',     age: 'Ages 15–16', color: '#f59e0b', desc: 'Career aptitude and stream selection counselling for Class 10 students.' },
   { icon: 'building',        title: '12th Grade Career',     age: 'Ages 17–18', color: '#d97706', desc: 'College readiness and career path counselling for Class 12 students.' },
 ]

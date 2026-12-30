@@ -65,6 +65,13 @@ with db() as cur:
         ALTER TABLE questions ADD COLUMN IF NOT EXISTS part_kn TEXT;
         ALTER TABLE questions ADD COLUMN IF NOT EXISTS text_kn TEXT;
 
+        CREATE TABLE IF NOT EXISTS question_pdfs (
+            category_id VARCHAR(50) PRIMARY KEY,
+            filename    VARCHAR(255) NOT NULL,
+            pdf_base64  TEXT NOT NULL,
+            uploaded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+        );
+
         CREATE TABLE IF NOT EXISTS institutions (
             id         SERIAL PRIMARY KEY,
             name       VARCHAR(100) UNIQUE NOT NULL,

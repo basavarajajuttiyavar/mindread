@@ -252,6 +252,10 @@ export default function AdminDashboard() {
   const [showAdd, setShowAdd]         = useState(false)
   const [qBusy, setQBusy]             = useState({})
   const [qError, setQError]           = useState('')
+  const [qPdfs, setQPdfs]             = useState({})      // category_id → { filename, uploaded_at }
+  const [pdfPreview, setPdfPreview]   = useState(null)    // { filename, b64, questions }
+  const [pdfBusy, setPdfBusy]         = useState('')      // '' | 'reading' | 'saving'
+  const [pdfMsg, setPdfMsg]           = useState({ type: '', text: '' })
   const [recomputing, setRecomputing] = useState(false)
 
   const headers = { ...authHeader(), 'Content-Type': 'application/json' }
@@ -503,7 +507,7 @@ export default function AdminDashboard() {
   }
 
   useEffect(() => {
-    if (tab === 'questions') loadQuestions(qCategory)
+    if (tab === 'questions') { loadQuestions(qCategory); loadQuestionPdfs() }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, qCategory])
 
@@ -512,8 +516,76 @@ export default function AdminDashboard() {
       setQBusy((b) => ({ ...b, seed: true }))
       await fetch('/api/admin/questions/seed', { method: 'POST', headers, body: JSON.stringify({ category: qCategory }) })
       setQBusy((b) => ({ ...b, seed: false }))
-      loadQuestions(qCategory)
+      loadQuestions(qCategory); loadQuestionPdfs()
     }})
+  }
+
+  // ── Question PDFs ──────────────────────────────────────────────────────────
+  async function loadQuestionPdfs() {
+    try {
+      const res  = await fetch('/api/admin/question-pdfs', { headers: authHeader() })
+      const data = await res.json()
+      if (data.ok) setQPdfs(Object.fromEntries(data.pdfs.map((p) => [p.category_id, p])))
+    } catch { /* card just shows "no PDF" */ }
+  }
+
+  function onPdfChosen(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      setPdfMsg({ type: 'error', text: 'Please choose a PDF file.' }); return
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setPdfMsg({ type: 'error', text: 'That PDF is too big (max 8 MB).' }); return
+    }
+    const reader = new FileReader()
+    reader.onload = async () => {
+      const b64 = String(reader.result).split(',')[1]
+      setPdfBusy('reading'); setPdfMsg({ type: '', text: '' }); setPdfPreview(null)
+      try {
+        const res  = await fetch('/api/admin/question-pdfs/preview', {
+          method: 'POST', headers, body: JSON.stringify({ category: qCategory, pdf_base64: b64 }),
+        })
+        const data = await res.json()
+        if (data.ok) setPdfPreview({ filename: file.name, b64, questions: data.questions })
+        else setPdfMsg({ type: 'error', text: data.error || 'Could not read this PDF.' })
+      } catch {
+        setPdfMsg({ type: 'error', text: 'Could not read this PDF. Please try again.' })
+      } finally {
+        setPdfBusy('')
+      }
+    }
+    reader.readAsDataURL(file)
+  }
+
+  async function applyPdf() {
+    if (!pdfPreview) return
+    setPdfBusy('saving')
+    try {
+      const res  = await fetch('/api/admin/question-pdfs/apply', {
+        method: 'POST', headers,
+        body: JSON.stringify({ category: qCategory, filename: pdfPreview.filename, pdf_base64: pdfPreview.b64, questions: pdfPreview.questions }),
+      })
+      const data = await res.json()
+      if (!data.ok) { setPdfMsg({ type: 'error', text: data.error || 'Could not save the questions.' }); return }
+      setPdfPreview(null)
+      setPdfMsg({ type: 'ok', text: `Done. Users now get these ${data.count} questions. Kannada translations are being added in the background; refresh in a few minutes to see them.` })
+      loadQuestions(qCategory); loadQuestionPdfs()
+    } catch {
+      setPdfMsg({ type: 'error', text: 'Could not save the questions. Please try again.' })
+    } finally {
+      setPdfBusy('')
+    }
+  }
+
+  async function downloadPdf(cat) {
+    const res = await fetch(`/api/admin/question-pdfs/${cat}`, { headers: authHeader() })
+    if (!res.ok) { setPdfMsg({ type: 'error', text: 'Could not download the PDF.' }); return }
+    const url = URL.createObjectURL(await res.blob())
+    const a = document.createElement('a')
+    a.href = url; a.download = qPdfs[cat]?.filename || 'questions.pdf'; a.click()
+    URL.revokeObjectURL(url)
   }
 
   // Section headings already used in this category, in question order.
@@ -1333,7 +1405,7 @@ export default function AdminDashboard() {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-3">
               <GlassSelect value={qCategory}
-                onChange={(e) => { setQCategory(e.target.value); setEditingId(null); setShowAdd(false); setQError('') }}
+                onChange={(e) => { setQCategory(e.target.value); setEditingId(null); setShowAdd(false); setQError(''); setPdfPreview(null); setPdfMsg({ type: '', text: '' }) }}
                 style={{ width: '16rem' }}>
                 <optgroup label="General counselling">
                   {CATEGORIES.filter((c) => !CAREER_CATEGORIES.includes(c.id)).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
@@ -1352,6 +1424,73 @@ export default function AdminDashboard() {
                 style={{ background: 'linear-gradient(135deg,#22c55e,#0d9488)' }}>
                 {showAdd ? 'Cancel' : '+ Add Question'}
               </button>
+            </div>
+
+            {/* Question PDF card */}
+            <div className="rounded-2xl p-4 space-y-3" style={{ ...glass, borderColor: 'rgba(96,165,250,0.3)' }}>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex-1 min-w-[12rem]">
+                  <p className="text-sm font-semibold text-white/85">Question PDF</p>
+                  {qPdfs[qCategory] ? (
+                    <p className="text-xs text-white/45">
+                      Current PDF: <span className="text-white/70">{qPdfs[qCategory].filename}</span> · uploaded {fmt(qPdfs[qCategory].uploaded_at)}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-white/45">No PDF uploaded yet. Upload one and its questions will replace the questions below.</p>
+                  )}
+                </div>
+                {qPdfs[qCategory] && (
+                  <button onClick={() => downloadPdf(qCategory)}
+                    className="px-4 py-2 rounded-xl text-sm font-medium transition-all"
+                    style={{ background: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.75)' }}>
+                    Download PDF
+                  </button>
+                )}
+                <label className={`px-4 py-2 rounded-xl text-sm font-medium transition-all cursor-pointer ${pdfBusy ? 'opacity-50 pointer-events-none' : ''}`}
+                  style={{ background: 'rgba(96,165,250,0.18)', color: '#93c5fd', border: '1px solid rgba(96,165,250,0.35)' }}>
+                  {pdfBusy === 'reading' ? 'Reading PDF…' : qPdfs[qCategory] ? 'Upload New PDF' : 'Upload PDF'}
+                  <input type="file" accept="application/pdf,.pdf" className="hidden" onChange={onPdfChosen} />
+                </label>
+              </div>
+              <p className="text-xs text-white/35">To change the questions: download the PDF, edit it, and upload it again. You&apos;ll see the questions before anything changes.</p>
+              {pdfBusy === 'reading' && <p className="text-xs text-blue-300">Reading the questions from your PDF. This can take up to a minute…</p>}
+              {pdfMsg.text && <p className={`text-sm ${pdfMsg.type === 'error' ? 'text-red-400' : 'text-green-400'}`}>{pdfMsg.text}</p>}
+
+              {pdfPreview && (
+                <div className="rounded-xl p-4 space-y-3" style={{ background: 'rgba(0,0,0,0.2)', border: '1px solid rgba(96,165,250,0.25)' }}>
+                  <p className="text-sm text-white/85">
+                    Found <span className="font-semibold">{pdfPreview.questions.length} questions</span> in{' '}
+                    <span className="font-semibold">{new Set(pdfPreview.questions.map((q) => q.part)).size} sections</span> in &quot;{pdfPreview.filename}&quot;.
+                    Please check them. They will <span className="text-amber-300 font-semibold">replace all {questions.length} current questions</span> for {categoryLabel(qCategory)}.
+                  </p>
+                  <div className="max-h-96 overflow-y-auto space-y-1 pr-1">
+                    {pdfPreview.questions.map((q, i) => (
+                      <div key={i}>
+                        {(i === 0 || pdfPreview.questions[i - 1].part !== q.part) && (
+                          <p className="text-xs font-semibold text-blue-300 mt-3 mb-1">{q.part}</p>
+                        )}
+                        <p className="text-sm text-white/80 leading-snug">
+                          <span className="text-white/35 mr-1.5">{i + 1}.</span>{q.text}
+                          {!isCareer && q.reversed && <span className="ml-2 text-xs px-2 py-0.5 rounded-full" style={{ background: 'rgba(96,165,250,0.15)', color: '#93c5fd' }}>Positive question</span>}
+                          {!isCareer && q.safety_question && <span className="ml-2 text-xs px-2 py-0.5 rounded-full" style={{ background: 'rgba(248,113,113,0.15)', color: '#f87171' }}>Urgent alert</span>}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={applyPdf} disabled={pdfBusy === 'saving'}
+                      className="flex-1 py-2.5 rounded-xl font-bold text-sm text-white transition-all hover:brightness-110 disabled:opacity-50"
+                      style={{ background: 'linear-gradient(135deg,#22c55e,#0d9488)' }}>
+                      {pdfBusy === 'saving' ? 'Saving…' : 'Use These Questions'}
+                    </button>
+                    <button onClick={() => setPdfPreview(null)} disabled={pdfBusy === 'saving'}
+                      className="flex-1 py-2.5 rounded-xl font-semibold text-sm transition-all"
+                      style={{ background: 'rgba(255,255,255,0.07)', color: 'rgba(255,255,255,0.6)', border: '1.5px solid rgba(255,255,255,0.12)' }}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {!qLoading && questions.length > 0 && (

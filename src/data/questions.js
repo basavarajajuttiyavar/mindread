@@ -42,7 +42,7 @@ export const CATEGORIES = [
   {
     id: 'married',
     label: 'Adult & Couples',
-    ageRange: 'All ages',
+    ageRange: '26 – 55 years',
     icon: '💍',
     description: 'For adults and couples assessing individual and relationship wellbeing',
     color: 'from-rose-500 to-rose-600',
@@ -52,7 +52,7 @@ export const CATEGORIES = [
   {
     id: 'divorced',
     label: 'Working Professionals',
-    ageRange: 'All ages',
+    ageRange: '22 – 55 years',
     icon: '💼',
     description: 'For working professionals managing career stress and work-life balance',
     color: 'from-emerald-500 to-emerald-600',
@@ -72,7 +72,7 @@ export const CATEGORIES = [
   {
     id: 'single-mother',
     label: 'Single Parents',
-    ageRange: 'All ages',
+    ageRange: '21 – 55 years',
     icon: '🤝',
     description: 'For single parents navigating the unique challenges of solo parenting',
     color: 'from-pink-500 to-pink-600',

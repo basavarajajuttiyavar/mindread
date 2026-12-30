@@ -1,8 +1,10 @@
 import asyncio
+import base64
 import csv
 import io
 import json
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -177,7 +179,7 @@ def send_password_reset_email(email: str, otp: str):
 
 _CAREER_FIT_CATEGORIES = ('counselling-10th', 'counselling-12th')
 
-async def _call_gemini_analysis(system_prompt: str, user_prompt: str) -> str:
+async def _call_gemini_analysis(system_prompt: str, user_prompt: str, max_tokens: int = 400) -> str:
     api_key = os.environ.get('GEMINI_API_KEY', '')
     if not api_key:
         raise ValueError('GEMINI_API_KEY not set')
@@ -188,12 +190,12 @@ async def _call_gemini_analysis(system_prompt: str, user_prompt: str) -> str:
     model = os.environ.get('GEMINI_MODEL', 'gemini-flash-lite-latest')
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(
-            f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
-            f'?key={api_key}',
+            f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+            headers={'x-goog-api-key': api_key},
             json={
                 'system_instruction': {'parts': [{'text': system_prompt}]},
                 'contents': [{'role': 'user', 'parts': [{'text': user_prompt}]}],
-                'generationConfig': {'maxOutputTokens': 400, 'temperature': 0.6},
+                'generationConfig': {'maxOutputTokens': max_tokens, 'temperature': 0.6},
             },
         )
         resp.raise_for_status()
@@ -208,7 +210,7 @@ async def _call_gemini_analysis(system_prompt: str, user_prompt: str) -> str:
     return text
 
 
-async def _call_groq_analysis(system_prompt: str, user_prompt: str) -> str:
+async def _call_groq_analysis(system_prompt: str, user_prompt: str, max_tokens: int = 600) -> str:
     api_key = os.environ.get('GROQ_API_KEY', '')
     if not api_key:
         raise ValueError('GROQ_API_KEY not set')
@@ -223,7 +225,7 @@ async def _call_groq_analysis(system_prompt: str, user_prompt: str) -> str:
                     {'role': 'system', 'content': system_prompt},
                     {'role': 'user', 'content': user_prompt},
                 ],
-                'max_tokens': 600,
+                'max_tokens': max_tokens,
                 'temperature': 0.6,
                 'reasoning_effort': 'low',
             },
@@ -1232,6 +1234,7 @@ def admin_seed_questions(body: SeedBody, request: Request):
             if not qs:
                 continue
             cur.execute('DELETE FROM questions WHERE category_id = %s', (cat,))
+            cur.execute('DELETE FROM question_pdfs WHERE category_id = %s', (cat,))
             for i, q in enumerate(qs, start=1):
                 cur.execute(
                     'INSERT INTO questions (category_id, sort_order, part, text, indicator, reversed, safety_question, '
@@ -1242,6 +1245,231 @@ def admin_seed_questions(body: SeedBody, request: Request):
                 )
 
     return {'ok': True}
+
+
+# ── Question PDFs: upload a PDF → its questions replace the category's ───────
+# Flow: admin uploads → /preview reads the questions out of the PDF with AI
+# (Gemini reads the PDF file itself, scans included; Groq gets the PDF's text
+# as a fallback) → admin checks the list → /apply replaces the category's
+# questions, keeps the PDF for download, and fills in Kannada in the background.
+
+_MAX_PDF_BYTES = 8 * 1024 * 1024
+
+_PDF_EXTRACT_PROMPT = (
+    'You read questionnaire PDFs for a counselling platform and return their questions as JSON. '
+    'Copy every question exactly as written in the PDF, in the same order — never reword, merge, '
+    'skip, invent or translate questions. Ignore titles, instructions, answer-option lists, '
+    'scoring rubrics and result descriptions.\n'
+    'Return ONLY this JSON: {"questions": [{"section": str, "question": str, "note": str, '
+    '"positive": bool, "urgent": bool}]}\n'
+    '- section: the heading the question appears under, copied exactly (e.g. "Part 1: Mood and Emotions").\n'
+    '- note: the indicator / explanation printed for that question, copied exactly; "" if there is none.\n'
+    '- positive: true only if the PDF says the low answer ("Rarely/Never") is the concern for that '
+    'question, or the question asks about something good (hope, enjoyment, support).\n'
+    '- urgent: true only for questions about self-harm, suicide, or wanting to disappear or not exist.'
+)
+
+
+def _clean(text) -> str:
+    return re.sub(r'\s+', ' ', str(text or '')).strip()
+
+
+def _parse_extracted(raw: str) -> list:
+    raw = raw.strip()
+    raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw)
+    data = json.loads(raw[raw.find('{'): raw.rfind('}') + 1])
+    out = []
+    for q in data.get('questions', []):
+        section = _clean(q.get('section'))
+        text    = re.sub(r'^(?:Q\s*)?\d{1,3}\s*[.)]\s*', '', _clean(q.get('question')))
+        if not section or not text:
+            continue
+        out.append({
+            'part':            section[:150],
+            'text':            text,
+            'indicator':       re.sub(r'^(?:indicator|note|explanation)\s*[:\-]\s*', '', _clean(q.get('note')), flags=re.I),
+            'reversed':        bool(q.get('positive')),
+            'safety_question': bool(q.get('urgent')),
+        })
+    return out
+
+
+async def _extract_with_gemini(pdf_bytes: bytes) -> list:
+    api_key = os.environ.get('GEMINI_API_KEY', '')
+    if not api_key:
+        raise ValueError('GEMINI_API_KEY not set')
+    model = os.environ.get('GEMINI_MODEL', 'gemini-flash-lite-latest')
+    async with httpx.AsyncClient(timeout=120) as client:
+        resp = await client.post(
+            f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+            headers={'x-goog-api-key': api_key},
+            json={
+                'system_instruction': {'parts': [{'text': _PDF_EXTRACT_PROMPT}]},
+                'contents': [{'role': 'user', 'parts': [
+                    {'inline_data': {'mime_type': 'application/pdf',
+                                     'data': base64.b64encode(pdf_bytes).decode()}},
+                    {'text': 'Extract every question from this PDF.'},
+                ]}],
+                'generationConfig': {'maxOutputTokens': 32000, 'temperature': 0,
+                                     'responseMimeType': 'application/json'},
+            },
+        )
+        resp.raise_for_status()
+    parts = resp.json().get('candidates', [{}])[0].get('content', {}).get('parts', [])
+    return _parse_extracted(''.join(p.get('text', '') for p in parts))
+
+
+async def _extract_with_groq(pdf_bytes: bytes) -> list:
+    from pypdf import PdfReader
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    text = '\n'.join((page.extract_text() or '') for page in reader.pages).strip()
+    if not text:
+        raise ValueError('No readable text in PDF')
+    raw = await _call_groq_analysis(_PDF_EXTRACT_PROMPT, f'PDF text:\n\n{text[:60000]}', max_tokens=32000)
+    return _parse_extracted(raw)
+
+
+async def _extract_questions(pdf_bytes: bytes) -> list:
+    try:
+        qs = await _extract_with_gemini(pdf_bytes)
+        if qs:
+            return qs
+    except Exception as exc:
+        print(f'[pdf] Gemini extract failed, falling back to Groq: {exc}', flush=True)
+    return await _extract_with_groq(pdf_bytes)
+
+
+def _decode_pdf(pdf_base64: str) -> bytes:
+    try:
+        data = base64.b64decode(pdf_base64.split(',', 1)[-1], validate=False)
+    except Exception:
+        raise HTTPException(400, 'That file could not be read. Please upload a PDF.')
+    if not data.startswith(b'%PDF'):
+        raise HTTPException(400, 'That file is not a PDF.')
+    if len(data) > _MAX_PDF_BYTES:
+        raise HTTPException(400, 'The PDF is too big (max 8 MB).')
+    return data
+
+
+def _check_career_sections(category: str, questions: list):
+    if category not in _CAREER_FIT_CATEGORIES:
+        return
+    bad = sorted({q['part'] for q in questions if not re.match(r'^\s*Part\s*[1-5]\b', q['part'], re.I)})
+    if bad:
+        raise HTTPException(400,
+            'Career PDFs must group questions under "Part 1" to "Part 5", because career results '
+            'are worked out per part. These headings do not fit: ' + '; '.join(bad[:5]))
+
+
+class PdfPreviewBody(BaseModel):
+    category: str
+    pdf_base64: str
+
+class PdfQuestion(BaseModel):
+    part: str
+    text: str
+    indicator: str = ''
+    reversed: bool = False
+    safety_question: bool = False
+
+class PdfApplyBody(BaseModel):
+    category: str
+    filename: str
+    pdf_base64: str
+    questions: list[PdfQuestion]
+
+
+@app.get('/api/admin/question-pdfs', responses=_RAUTH)
+def admin_list_question_pdfs(request: Request):
+    get_admin(request)
+    with db() as cur:
+        cur.execute('SELECT category_id, filename, uploaded_at FROM question_pdfs')
+        rows = _rows(cur)
+    return {'ok': True, 'pdfs': rows}
+
+
+@app.get('/api/admin/question-pdfs/{category}', responses={**_RAUTH, **_R404})
+def admin_download_question_pdf(category: str, request: Request):
+    get_admin(request)
+    with db() as cur:
+        cur.execute('SELECT filename, pdf_base64 FROM question_pdfs WHERE category_id = %s', (category,))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(404, 'No PDF uploaded for this category yet.')
+    safe_name = re.sub(r'[^\w.\- ]', '_', row[0]) or 'questions.pdf'
+    return StreamingResponse(io.BytesIO(base64.b64decode(row[1])), media_type='application/pdf',
+                             headers={'Content-Disposition': f'attachment; filename="{safe_name}"'})
+
+
+@app.post('/api/admin/question-pdfs/preview', responses={**_RAUTH, **_R400})
+async def admin_preview_question_pdf(body: PdfPreviewBody, request: Request):
+    get_admin(request)
+    pdf = _decode_pdf(body.pdf_base64)
+    try:
+        questions = await _extract_questions(pdf)
+    except Exception as exc:
+        print(f'[pdf] extract failed: {exc}', flush=True)
+        raise HTTPException(502, 'Could not read questions from this PDF right now. Please try again in a minute.')
+    if not questions:
+        raise HTTPException(400, 'No questions were found in this PDF.')
+    _check_career_sections(body.category, questions)
+    return {'ok': True, 'questions': questions}
+
+
+async def _translate_questions_kn(rows: list):
+    """rows: [(id, part, text)]. Fills text_kn/part_kn; leaves them empty on failure."""
+    parts = {}
+    for qid, part, text in rows:
+        try:
+            if part not in parts:
+                parts[part] = await _translate_one_kn(part)
+            kn = await _translate_one_kn(text)
+            with db() as cur:
+                cur.execute('UPDATE questions SET text_kn = %s, part_kn = %s WHERE id = %s',
+                            (kn, parts[part], qid))
+        except Exception as exc:
+            print(f'[pdf] Kannada translation failed for question {qid}: {exc}', flush=True)
+        await asyncio.sleep(2)   # stay under free-tier rate limits
+
+
+@app.post('/api/admin/question-pdfs/apply', responses={**_RAUTH, **_R400})
+def admin_apply_question_pdf(body: PdfApplyBody, request: Request, background_tasks: BackgroundTasks):
+    get_admin(request)
+    if body.category not in {c for c in _all_category_ids()}:
+        raise HTTPException(400, 'Unknown category.')
+    pdf = _decode_pdf(body.pdf_base64)
+    qs = [q for q in body.questions if q.part.strip() and q.text.strip()]
+    if not qs:
+        raise HTTPException(400, 'No questions to save.')
+    _check_career_sections(body.category, [q.model_dump() for q in qs])
+
+    inserted = []
+    with db() as cur:
+        cur.execute('DELETE FROM questions WHERE category_id = %s', (body.category,))
+        for i, q in enumerate(qs, start=1):
+            cur.execute(
+                'INSERT INTO questions (category_id, sort_order, part, text, indicator, reversed, safety_question) '
+                'VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id',
+                (body.category, i, q.part.strip(), q.text.strip(), q.indicator.strip(), q.reversed, q.safety_question)
+            )
+            inserted.append((cur.fetchone()[0], q.part.strip(), q.text.strip()))
+        cur.execute(
+            'INSERT INTO question_pdfs (category_id, filename, pdf_base64, uploaded_at) VALUES (%s,%s,%s,NOW()) '
+            'ON CONFLICT (category_id) DO UPDATE SET filename = EXCLUDED.filename, '
+            'pdf_base64 = EXCLUDED.pdf_base64, uploaded_at = NOW()',
+            (body.category, body.filename[:255] or 'questions.pdf', base64.b64encode(pdf).decode())
+        )
+    background_tasks.add_task(_translate_questions_kn, inserted)
+    return {'ok': True, 'count': len(inserted)}
+
+
+def _all_category_ids() -> set:
+    path = Path(__file__).parent / 'defaultQuestions.json'
+    ids = set(json.loads(path.read_text(encoding='utf-8')).keys()) if path.exists() else set()
+    with db() as cur:
+        cur.execute('SELECT DISTINCT category_id FROM questions')
+        ids |= {r[0] for r in cur.fetchall()}
+    return ids
 
 
 # ── Serve React SPA (production) ──────────────────────────────────────────────

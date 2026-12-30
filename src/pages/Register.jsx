@@ -235,7 +235,7 @@ export default function Register() {
                     style={{ background: 'rgb(10,30,60)', border: '1.5px solid rgba(255,255,255,0.15)', colorScheme: 'dark' }}>
                     <option value="">— Select a category —</option>
                     {CATEGORIES.filter(cat => cat.id !== 'counselling-10th' && cat.id !== 'counselling-12th').map(cat => (
-                      <option key={cat.id} value={cat.id}>{cat.label}</option>
+                      <option key={cat.id} value={cat.id}>{cat.label}{cat.ageRange ? ` (${cat.ageRange.replace(' years', ' yrs')})` : ''}</option>
                     ))}
                   </select>
                 </div>
