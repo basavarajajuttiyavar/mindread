@@ -90,7 +90,7 @@ mindcheck/
 │   ├── context/
 │   │   └── AuthContext.jsx  # JWT auth, inactivity logout
 │   └── data/
-│       └── questions.js     # CATEGORIES + QUESTIONS + calculateResult()
+│       └── questions.js     # CATEGORIES + scoring (questions come from question-pdfs/)
 ├── vite.config.js           # Proxies /api → localhost:5000 in dev
 ├── package.json
 └── README.md
@@ -327,7 +327,8 @@ Log in with your admin credentials and go to `/admin`.
 - View, edit, add, or delete questions per category
 - Mark questions as **Safety Questions** (high-risk answers trigger urgent flag)
 - Mark questions as **Reversed** (scoring: higher answer = lower risk)
-- **Reset to Original Questions** restores the original question set for a category (both career PDFs included)
+- **Upload PDF** replaces a category's questions with the ones in the PDF (preview first); **Download PDF** gets the current one to edit
+- **Reset to Original Questions** re-reads the category's original PDF from `question-pdfs/`
 
 ---
 

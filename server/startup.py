@@ -64,6 +64,7 @@ with db() as cur:
         ALTER TABLE submissions ADD COLUMN IF NOT EXISTS score_check TEXT;
         ALTER TABLE questions ADD COLUMN IF NOT EXISTS part_kn TEXT;
         ALTER TABLE questions ADD COLUMN IF NOT EXISTS text_kn TEXT;
+        ALTER TABLE submissions ADD COLUMN IF NOT EXISTS questions_snapshot JSONB;
 
         CREATE TABLE IF NOT EXISTS question_pdfs (
             category_id VARCHAR(50) PRIMARY KEY,
@@ -137,36 +138,43 @@ with db() as cur:
 
 print('Tables ready.')
 
-# Load the default question sets into the DB so admins can edit/delete them
-# from the Questions tab. Only categories with no questions yet are filled —
-# admin edits are never overwritten. Existing rows that still match a default
-# question's English text get its Kannada translation filled in.
-import json as _json
-_defaults_path = Path(__file__).parent / 'defaultQuestions.json'
-if _defaults_path.exists():
-    _defaults = _json.loads(_defaults_path.read_text(encoding='utf-8'))
-    with db() as cur:
-        for _cat, _qs in _defaults.items():
-            cur.execute('SELECT COUNT(*) FROM questions WHERE category_id = %s', (_cat,))
-            if cur.fetchone()[0] == 0:
-                for _i, _q in enumerate(_qs, start=1):
-                    cur.execute(
-                        'INSERT INTO questions (category_id, sort_order, part, text, indicator, '
-                        'reversed, safety_question, part_kn, text_kn) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)',
-                        (_cat, _i, _q['part'], _q['text'], _q['indicator'], _q['reversed'],
-                         _q['safetyQuestion'], _q.get('partKn'), _q.get('textKn'))
-                    )
-                print(f'Loaded {len(_qs)} default questions for {_cat}.')
-            else:
-                for _q in _qs:
-                    if _q.get('textKn'):
-                        cur.execute(
-                            'UPDATE questions SET text_kn = %s, part_kn = COALESCE(part_kn, %s) '
-                            'WHERE category_id = %s AND text = %s AND text_kn IS NULL',
-                            (_q['textKn'], _q.get('partKn'), _cat, _q['text'])
-                        )
-else:
-    print('defaultQuestions.json missing — run: node server/export_defaults.js')
+# Questions come from the PDFs in question-pdfs/. A category with no questions
+# yet is filled from its original PDF (read directly, no AI). Categories that
+# already have questions are never touched, so admin edits and uploads stay.
+# Kannada comes from saved translations; the server translates anything new.
+import base64 as _b64
+import question_pdfs as _qp
+with db() as cur:
+    for _cat in _qp.CATEGORY_NAMES:
+        _pdf = _qp.bundled_pdf(_cat)
+        _qs = _qp.read_layout(_pdf) if _pdf else None
+        cur.execute('SELECT text FROM questions WHERE category_id = %s ORDER BY sort_order', (_cat,))
+        _existing = [r[0] for r in cur.fetchall()]
+        if _existing:
+            # Already has questions: just attach the original PDF if they still match it exactly.
+            if _qs and _existing == [q['text'] for q in _qs]:
+                cur.execute(
+                    'INSERT INTO question_pdfs (category_id, filename, pdf_base64) VALUES (%s,%s,%s) '
+                    'ON CONFLICT (category_id) DO NOTHING',
+                    (_cat, _qp.friendly_filename(_cat), _b64.b64encode(_pdf).decode())
+                )
+            continue
+        if not _qs:
+            print(f'No readable question PDF for {_cat} — upload one in Admin → Questions.')
+            continue
+        for _i, _q in enumerate(_qs, start=1):
+            cur.execute(
+                'INSERT INTO questions (category_id, sort_order, part, text, indicator, reversed, '
+                'safety_question, part_kn, text_kn) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                (_cat, _i, _q['part'], _q['text'], _q['indicator'], _q['reversed'], _q['safety_question'],
+                 _qp.kannada_for(_q['part']), _qp.kannada_for(_q['text']))
+            )
+        cur.execute(
+            'INSERT INTO question_pdfs (category_id, filename, pdf_base64) VALUES (%s,%s,%s) '
+            'ON CONFLICT (category_id) DO NOTHING',
+            (_cat, _qp.friendly_filename(_cat), _b64.b64encode(_pdf).decode())
+        )
+        print(f'Loaded {len(_qs)} questions for {_cat} from its PDF.')
 
 # Create admin account if it doesn't exist yet
 import os as _os

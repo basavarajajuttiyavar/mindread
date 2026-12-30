@@ -22,6 +22,7 @@ from jose import JWTError, jwt
 from pydantic import BaseModel
 
 from db import db
+import question_pdfs as qp
 
 load_dotenv(dotenv_path=Path(__file__).parent.parent / '.env')
 
@@ -679,13 +680,18 @@ async def submit(body: SubmitBody, request: Request, background_tasks: Backgroun
     with db() as cur:
         cur.execute('SELECT name, email FROM users WHERE id = %s', (user['id'],))
         name, email = cur.fetchone()
+        # Keep a copy of the questions as they were answered — questions can be
+        # replaced later by a new PDF, and old results must still show the right text.
+        cur.execute('SELECT id, text, safety_question FROM questions WHERE category_id = %s', (body.category,))
+        snapshot = {str(qid): {'text': text, 'safety_question': safety} for qid, text, safety in cur.fetchall()}
         cur.execute(
             'INSERT INTO submissions '
-            '(user_id, user_name, user_email, category, answers, score, total, level, label, action, safety_flag, section) '
-            'VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id',
+            '(user_id, user_name, user_email, category, answers, score, total, level, label, action, safety_flag, '
+            'section, questions_snapshot) '
+            'VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id',
             (user['id'], name, email, body.category, json.dumps(body.answers),
              body.score, body.total, body.level, body.label, body.action, body.safety_flag,
-             body.section or None)
+             body.section or None, json.dumps(snapshot))
         )
         submission_id = cur.fetchone()[0]
 
@@ -741,7 +747,7 @@ def admin_submissions(request: Request):
             'SELECT s.id, s.user_id, s.user_name, s.user_email, s.category, s.answers, s.score, s.total, '
             's.level, s.label, s.action, s.admin_action, s.safety_flag, s.ai_analysis, s.score_check, '
             's.result_released, s.admin_notes, s.released_at, s.submitted_at, s.section, '
-            's.payment_confirmed, u.institution '
+            's.payment_confirmed, s.questions_snapshot, u.institution '
             'FROM submissions s LEFT JOIN users u ON s.user_id = u.id '
             'ORDER BY s.safety_flag DESC, s.submitted_at DESC'
         )
@@ -1217,33 +1223,26 @@ def admin_delete_question(qid: int, request: Request):
 
 
 @app.post('/api/admin/questions/seed', responses={**_RAUTH, **_R500})
-def admin_seed_questions(body: SeedBody, request: Request):
+async def admin_seed_questions(body: SeedBody, request: Request, background_tasks: BackgroundTasks):
+    """Reset to Original Questions: re-read the original PDF(s) in question-pdfs/."""
     get_admin(request)
-    defaults_path = Path(__file__).parent / 'defaultQuestions.json'
-    if not defaults_path.exists():
-        raise HTTPException(500, 'defaultQuestions.json not found. Run: node server/export_defaults.js')
-
-    with open(defaults_path, encoding='utf-8') as f:
-        default_questions = json.load(f)
-
-    categories = [body.category] if body.category else list(default_questions.keys())
-
-    with db() as cur:
-        for cat in categories:
-            qs = default_questions.get(cat, [])
-            if not qs:
-                continue
-            cur.execute('DELETE FROM questions WHERE category_id = %s', (cat,))
-            cur.execute('DELETE FROM question_pdfs WHERE category_id = %s', (cat,))
-            for i, q in enumerate(qs, start=1):
-                cur.execute(
-                    'INSERT INTO questions (category_id, sort_order, part, text, indicator, reversed, safety_question, '
-                    'part_kn, text_kn) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)',
-                    (cat, i, q['part'], q['text'], q['indicator'],
-                     q.get('reversed', False), q.get('safetyQuestion', False),
-                     q.get('partKn'), q.get('textKn'))
-                )
-
+    categories = [body.category] if body.category else list(qp.CATEGORY_NAMES)
+    for cat in categories:
+        pdf = qp.bundled_pdf(cat)
+        if not pdf:
+            continue
+        qs = await _extract_questions(pdf)
+        count, missing = _replace_questions(
+            cat, [(q['part'], q['text'], q['indicator'], q['reversed'], q['safety_question']) for q in qs])
+        with db() as cur:
+            cur.execute(
+                'INSERT INTO question_pdfs (category_id, filename, pdf_base64, uploaded_at) VALUES (%s,%s,%s,NOW()) '
+                'ON CONFLICT (category_id) DO UPDATE SET filename = EXCLUDED.filename, '
+                'pdf_base64 = EXCLUDED.pdf_base64, uploaded_at = NOW()',
+                (cat, qp.friendly_filename(cat), base64.b64encode(pdf).decode())
+            )
+        if missing:
+            background_tasks.add_task(_translate_questions_kn, missing)
     return {'ok': True}
 
 
@@ -1264,9 +1263,12 @@ _PDF_EXTRACT_PROMPT = (
     '"positive": bool, "urgent": bool}]}\n'
     '- section: the heading the question appears under, copied exactly (e.g. "Part 1: Mood and Emotions").\n'
     '- note: the indicator / explanation printed for that question, copied exactly; "" if there is none.\n'
-    '- positive: true only if the PDF says the low answer ("Rarely/Never") is the concern for that '
+    '- positive: true if the question is tagged [Positive question]. If the PDF has no such tags '
+    'anywhere, true only if it says the low answer ("Rarely/Never") is the concern for that '
     'question, or the question asks about something good (hope, enjoyment, support).\n'
-    '- urgent: true only for questions about self-harm, suicide, or wanting to disappear or not exist.'
+    '- urgent: true if the question is tagged [Urgent alert]. If the PDF has no such tags anywhere, '
+    'true only for questions about self-harm, suicide, or wanting to disappear or not exist.\n'
+    'Never include the [Positive question] / [Urgent alert] tags in the question text.'
 )
 
 
@@ -1282,14 +1284,16 @@ def _parse_extracted(raw: str) -> list:
     for q in data.get('questions', []):
         section = _clean(q.get('section'))
         text    = re.sub(r'^(?:Q\s*)?\d{1,3}\s*[.)]\s*', '', _clean(q.get('question')))
+        tagged  = re.findall(r'\[\s*(positive question|urgent alert)\s*\]', text, flags=re.I)
+        text    = re.sub(r'\s*\[\s*(?:positive question|urgent alert)\s*\]', '', text, flags=re.I).strip()
         if not section or not text:
             continue
         out.append({
             'part':            section[:150],
             'text':            text,
             'indicator':       re.sub(r'^(?:indicator|note|explanation)\s*[:\-]\s*', '', _clean(q.get('note')), flags=re.I),
-            'reversed':        bool(q.get('positive')),
-            'safety_question': bool(q.get('urgent')),
+            'reversed':        bool(q.get('positive')) or any(t.lower() == 'positive question' for t in tagged),
+            'safety_question': bool(q.get('urgent'))   or any(t.lower() == 'urgent alert' for t in tagged),
         })
     return out
 
@@ -1330,6 +1334,9 @@ async def _extract_with_groq(pdf_bytes: bytes) -> list:
 
 
 async def _extract_questions(pdf_bytes: bytes) -> list:
+    direct = qp.read_layout(pdf_bytes)       # standard layout: exact, instant, no AI
+    if direct:
+        return direct
     try:
         qs = await _extract_with_gemini(pdf_bytes)
         if qs:
@@ -1422,10 +1429,11 @@ async def _translate_questions_kn(rows: list):
     for qid, part, text in rows:
         try:
             if part not in parts:
-                parts[part] = await _translate_one_kn(part)
-            kn = await _translate_one_kn(text)
+                parts[part] = qp.kannada_for(part) or await _translate_one_kn(part)
+            kn = qp.kannada_for(text) or await _translate_one_kn(text)
             with db() as cur:
-                cur.execute('UPDATE questions SET text_kn = %s, part_kn = %s WHERE id = %s',
+                cur.execute('UPDATE questions SET text_kn = COALESCE(text_kn, %s), '
+                            'part_kn = COALESCE(part_kn, %s) WHERE id = %s',
                             (kn, parts[part], qid))
         except Exception as exc:
             print(f'[pdf] Kannada translation failed for question {qid}: {exc}', flush=True)
@@ -1443,33 +1451,62 @@ def admin_apply_question_pdf(body: PdfApplyBody, request: Request, background_ta
         raise HTTPException(400, 'No questions to save.')
     _check_career_sections(body.category, [q.model_dump() for q in qs])
 
-    inserted = []
+    rows = [(q.part.strip(), q.text.strip(), q.indicator.strip(), q.reversed, q.safety_question) for q in qs]
+    count, missing = _replace_questions(body.category, rows)
     with db() as cur:
-        cur.execute('DELETE FROM questions WHERE category_id = %s', (body.category,))
-        for i, q in enumerate(qs, start=1):
-            cur.execute(
-                'INSERT INTO questions (category_id, sort_order, part, text, indicator, reversed, safety_question) '
-                'VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id',
-                (body.category, i, q.part.strip(), q.text.strip(), q.indicator.strip(), q.reversed, q.safety_question)
-            )
-            inserted.append((cur.fetchone()[0], q.part.strip(), q.text.strip()))
         cur.execute(
             'INSERT INTO question_pdfs (category_id, filename, pdf_base64, uploaded_at) VALUES (%s,%s,%s,NOW()) '
             'ON CONFLICT (category_id) DO UPDATE SET filename = EXCLUDED.filename, '
             'pdf_base64 = EXCLUDED.pdf_base64, uploaded_at = NOW()',
             (body.category, body.filename[:255] or 'questions.pdf', base64.b64encode(pdf).decode())
         )
-    background_tasks.add_task(_translate_questions_kn, inserted)
-    return {'ok': True, 'count': len(inserted)}
+    if missing:
+        background_tasks.add_task(_translate_questions_kn, missing)
+    return {'ok': True, 'count': count}
 
 
 def _all_category_ids() -> set:
-    path = Path(__file__).parent / 'defaultQuestions.json'
-    ids = set(json.loads(path.read_text(encoding='utf-8')).keys()) if path.exists() else set()
+    return set(qp.CATEGORY_NAMES)
+
+
+def _replace_questions(category: str, rows: list):
+    """rows: [(part, text, indicator, reversed, safety)]. Replaces the category's
+    questions, keeping Kannada for any English text already translated.
+    Returns (count, [(id, part, text)] still needing Kannada)."""
     with db() as cur:
-        cur.execute('SELECT DISTINCT category_id FROM questions')
-        ids |= {r[0] for r in cur.fetchall()}
-    return ids
+        cur.execute('SELECT part, part_kn, text, text_kn FROM questions WHERE category_id = %s', (category,))
+        known = {}
+        for part, part_kn, text, text_kn in cur.fetchall():
+            if part_kn: known[part] = part_kn
+            if text_kn: known[text] = text_kn
+        cur.execute('DELETE FROM questions WHERE category_id = %s', (category,))
+        missing = []
+        for i, (part, text, indicator, rev, safety) in enumerate(rows, start=1):
+            part_kn = known.get(part) or qp.kannada_for(part)
+            text_kn = known.get(text) or qp.kannada_for(text)
+            cur.execute(
+                'INSERT INTO questions (category_id, sort_order, part, text, indicator, reversed, safety_question, '
+                'part_kn, text_kn) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id',
+                (category, i, part, text, indicator, rev, safety, part_kn, text_kn)
+            )
+            qid = cur.fetchone()[0]
+            if not text_kn or not part_kn:
+                missing.append((qid, part, text))
+    return len(rows), missing
+
+
+@app.on_event('startup')
+async def _fill_missing_kannada():
+    """After a deploy, translate any questions that still have no Kannada."""
+    async def run():
+        await asyncio.sleep(10)
+        with db() as cur:
+            cur.execute('SELECT id, part, text FROM questions WHERE text_kn IS NULL OR part_kn IS NULL ORDER BY id LIMIT 300')
+            rows = cur.fetchall()
+        if rows:
+            print(f'[kannada] translating {len(rows)} questions in the background', flush=True)
+            await _translate_questions_kn(rows)
+    asyncio.create_task(run())
 
 
 # ── Serve React SPA (production) ──────────────────────────────────────────────

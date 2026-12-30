@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import PropTypes from 'prop-types'
 import { useNavigate } from 'react-router-dom'
-import { QUESTIONS, ANSWER_OPTIONS, ANSWER_OPTIONS_KN, CATEGORIES, calculateResult, calculateCareerFitResult } from '../data/questions'
+import { ANSWER_OPTIONS, ANSWER_OPTIONS_KN, CATEGORIES, calculateResult, calculateCareerFitResult } from '../data/questions'
 
 const CAREER_FIT_CATEGORIES = ['counselling-10th', 'counselling-12th']
 import { useAuth } from '../context/AuthContext'
@@ -178,12 +178,9 @@ export default function Questionnaire() {
     fetch(`/api/questions/${encodeURIComponent(safeCategory)}`, { headers: authHeader() })
       .then((r) => r.json())
       .then((data) => {
-        const qs = data.ok && data.questions.length > 0
-          ? data.questions.map(dbRowToQuestion)
-          : (QUESTIONS[categoryId] ?? [])
-        setQuestions(qs)
+        setQuestions(data.ok ? data.questions.map(dbRowToQuestion) : [])
       })
-      .catch(() => setQuestions(QUESTIONS[categoryId] ?? []))
+      .catch(() => setQuestions([]))
   }, [categoryId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keyboard shortcuts: A/B/C/D or 1/2/3/4 = pick answer, Enter/→ = next, ← = prev
@@ -215,7 +212,25 @@ export default function Questionnaire() {
     )
   }
 
-  if (questions.length === 0) return null
+  if (questions.length === 0) {
+    return (
+      <div className="min-h-screen flex flex-col" style={bgStyle}>
+        <Navbar />
+        <main className="flex-1 flex items-center justify-center px-4">
+          <div className="max-w-md w-full rounded-2xl p-8 text-center" style={glassCard}>
+            <p className="text-lg font-semibold text-white mb-2">Questions aren&apos;t available right now</p>
+            <p className="text-sm text-white/60 mb-6">This assessment has no questions yet, or they couldn&apos;t be loaded. Please try again in a little while.</p>
+            <button onClick={() => navigate(user?.service === 'career_fit' ? '/career/dashboard' : '/dashboard')}
+              className="px-5 py-2.5 rounded-xl text-sm font-semibold text-white"
+              style={{ background: 'linear-gradient(135deg,#22c55e,#0d9488)' }}>
+              Back to dashboard
+            </button>
+          </div>
+        </main>
+        <Footer />
+      </div>
+    )
+  }
 
   // If institution user but no sections configured, skip section picker
   if (needsSection && !sectionConfirmed && availSections?.length === 0) {

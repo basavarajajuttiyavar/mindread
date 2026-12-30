@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import { CATEGORIES, QUESTIONS } from '../data/questions'
+import { CATEGORIES } from '../data/questions'
 import Navbar from '../components/Navbar'
 import Footer from '../components/Footer'
 import CircuitBackground from '../components/CircuitBackground'
@@ -487,11 +487,12 @@ export default function AdminDashboard() {
 
   function handleLogout() { logout(); navigate('/login', { replace: true }) }
 
-  function getQuestion(category, qId) {
-    const fromApi = categoryQs[category]?.[Number(qId)]
+  function getQuestion(submission, qId) {
+    const saved = submission.questions_snapshot?.[qId]
+    if (saved) return { text: saved.text, safetyQuestion: saved.safety_question }
+    const fromApi = categoryQs[submission.category]?.[Number(qId)]
     if (fromApi) return { text: fromApi.text, safetyQuestion: fromApi.safety_question }
-    const qs = QUESTIONS[category] || []
-    return qs.find((q) => q.id === Number(qId))
+    return undefined
   }
 
   // ── Questions tab helpers ─────────────────────────────────────────────────
@@ -512,7 +513,7 @@ export default function AdminDashboard() {
   }, [tab, qCategory])
 
   function seedCategory() {
-    setPendingConfirm({ message: `Replace all "${categoryLabel(qCategory)}" questions with the original set? Any edits, additions and deletions you made here will be lost.`, action: async () => {
+    setPendingConfirm({ message: `Replace all "${categoryLabel(qCategory)}" questions with the ones from the original PDF? Any uploads and edits you made here will be lost.`, action: async () => {
       setQBusy((b) => ({ ...b, seed: true }))
       await fetch('/api/admin/questions/seed', { method: 'POST', headers, body: JSON.stringify({ category: qCategory }) })
       setQBusy((b) => ({ ...b, seed: false }))
@@ -862,7 +863,7 @@ export default function AdminDashboard() {
               <p className="text-xs font-semibold text-white/50 uppercase tracking-wide mb-2">Test Answers</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
                 {Object.entries(s.answers).map(([qId, answer]) => {
-                  const q = getQuestion(s.category, qId)
+                  const q = getQuestion(s, qId)
                   const isRisk = (answer === 'C' || answer === 'D') && q?.safetyQuestion
                   return (
                     <div key={qId} className="rounded-xl p-2.5 text-xs"
@@ -1515,7 +1516,7 @@ export default function AdminDashboard() {
               </div>
             ) : questions.length === 0 ? (
               <div className="rounded-2xl p-10 text-center" style={glass}>
-                <p className="text-white/50">No questions here yet. Click &quot;Reset to Original Questions&quot; to load the original set.</p>
+                <p className="text-white/50">No questions here yet. Upload a PDF above, or click &quot;Reset to Original Questions&quot; to load the original PDF.</p>
               </div>
             ) : (
               <div className="space-y-2">

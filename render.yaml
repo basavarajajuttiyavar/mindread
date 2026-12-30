@@ -2,7 +2,7 @@ services:
   - type: web
     name: mindcheck
     runtime: python
-    buildCommand: npm install && npm run build && node server/export_defaults.js && pip install -r server/requirements.txt
+    buildCommand: npm install && npm run build && pip install -r server/requirements.txt
     startCommand: cd server && python startup.py && uvicorn main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: DATABASE_URL
