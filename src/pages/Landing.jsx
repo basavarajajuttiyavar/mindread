@@ -577,6 +577,40 @@ export default function Landing() {
         </div>
       </section>
 
+      {/* ── PRICING / FEES ────────────────────────────────────────────────────── */}
+      <section id="pricing" className="py-24" style={{ background:'linear-gradient(135deg,#f0fdf4,#f0fdfa)' }}>
+        <div className="max-w-4xl mx-auto px-6">
+          <div className="text-center mb-12" data-reveal>
+            <span className="text-xs font-bold uppercase tracking-widest text-green-500 mb-3 block">Pricing</span>
+            <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-800">Pricing/Fees</h2>
+          </div>
+          <div className="bg-white rounded-2xl p-8 shadow-sm border border-slate-100 grid md:grid-cols-2 gap-10 items-center" data-reveal data-delay="1">
+            <div>
+              <p className="text-5xl font-extrabold text-slate-800">₹100</p>
+              <p className="text-sm font-semibold text-green-600 mt-1 mb-5">per Mental Assessment response</p>
+              <p className="text-slate-500 leading-relaxed mb-6">
+                Please pay ₹100 for each Mental Assessment response. Scan the QR code to pay and reach out to the support team if you need any assistance.
+              </p>
+              <div className="space-y-2">
+                <a href={`mailto:${cfg.contact_email}`}
+                   className="flex items-center gap-2 text-sm font-medium text-slate-700 hover:text-teal-600 transition-colors">
+                  <Icon name="mail" className="w-4 h-4" /> {cfg.contact_email}
+                </a>
+                <a href={`tel:${cfg.contact_phone.replace(/\s/g, '')}`}
+                   className="flex items-center gap-2 text-sm font-medium text-slate-700 hover:text-teal-600 transition-colors">
+                  <Icon name="phone" className="w-4 h-4" /> {cfg.contact_phone}
+                </a>
+              </div>
+            </div>
+            <div className="flex flex-col items-center">
+              <img src="/payment-qr.png" alt="Payment QR code"
+                   className="w-60 h-auto rounded-xl border-2 border-green-200 p-2 bg-white" />
+              <p className="text-xs text-slate-400 mt-3">Scan with any UPI app to pay</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* ── CTA ───────────────────────────────────────────────────────────────── */}
       <section className="py-20" style={{ background:'linear-gradient(135deg,#22c55e,#0d9488)' }}>
         <div className="max-w-2xl mx-auto px-6 text-center" data-reveal>

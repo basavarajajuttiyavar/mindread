@@ -419,7 +419,7 @@ export default function Questionnaire() {
 
           {/* Question number + text — full width */}
           <p className="text-xs font-medium text-white/30 uppercase tracking-widest mb-3">
-            Q{question.id}
+            Q{current + 1}
           </p>
           <p className="text-white font-medium text-lg leading-relaxed mb-5">
             {questionText}
@@ -529,7 +529,7 @@ export default function Questionnaire() {
                   className="text-xs px-3 py-1.5 rounded-lg transition-colors"
                   style={{ background: 'rgba(251,191,36,0.15)', color: '#fbbf24', border: '1px solid rgba(251,191,36,0.3)' }}
                 >
-                  Q{q.id}
+                  Q{questions.indexOf(q) + 1}
                 </button>
               ))
             }

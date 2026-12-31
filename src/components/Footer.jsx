@@ -20,6 +20,7 @@ export default function Footer() {
             <a href="/"          className="block text-white/50 text-sm hover:text-white transition-colors">Home</a>
             <a href="/#about"    className="block text-white/50 text-sm hover:text-white transition-colors">About</a>
             <a href="/#features" className="block text-white/50 text-sm hover:text-white transition-colors">Features</a>
+            <a href="/#pricing"  className="block text-white/50 text-sm hover:text-white transition-colors">Pricing/Fees</a>
             <Link to="/register" className="block text-white/50 text-sm hover:text-white transition-colors">Register</Link>
             <Link to="/login"    className="block text-white/50 text-sm hover:text-white transition-colors">Sign In</Link>
           </div>
